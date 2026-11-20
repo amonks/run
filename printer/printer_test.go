@@ -12,12 +12,12 @@ import (
 // The gutter task ID must still be present so lines remain attributable.
 func TestPrinterNoColorHasNoANSI(t *testing.T) {
 	var sb strings.Builder
-	p := New(len("monks_air"), &sb, false)
-	p.Writer("monks_air").Write([]byte(`{"level":"INFO","msg":"hello"}` + "\n"))
+	p := New(len("server"), &sb, false)
+	p.Writer("server").Write([]byte(`{"level":"INFO","msg":"hello"}` + "\n"))
 
 	out := sb.String()
 	assert.NotContains(t, out, "\x1b", "no-color output must contain no ANSI escape sequences")
-	assert.Contains(t, out, "monks_air", "gutter task ID should still be printed")
+	assert.Contains(t, out, "server", "gutter task ID should still be printed")
 	assert.Contains(t, out, `{"level":"INFO","msg":"hello"}`, "content should pass through")
 }
 
@@ -26,10 +26,10 @@ func TestPrinterNoColorHasNoANSI(t *testing.T) {
 // stdout is not a color-capable terminal.
 func TestPrinterColorPrintsContent(t *testing.T) {
 	var sb strings.Builder
-	p := New(len("monks_air"), &sb, true)
-	p.Writer("monks_air").Write([]byte("hello\n"))
+	p := New(len("server"), &sb, true)
+	p.Writer("server").Write([]byte("hello\n"))
 
 	out := sb.String()
-	assert.Contains(t, out, "monks_air")
+	assert.Contains(t, out, "server")
 	assert.Contains(t, out, "hello")
 }
