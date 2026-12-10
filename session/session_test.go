@@ -39,42 +39,12 @@ func TestStatusString(t *testing.T) {
 }
 
 func TestSessionGetTasks(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	// Create a minimal run with a couple of tasks.
-	lib := task.NewLibrary(
+	sess, _ := newTestSession(t, "test-session", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "a", Type: "short"}),
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long", Dependencies: []string{"a"}}),
 	)
 
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// A send function that handles QueryFileLogMsg (always returns false).
-	send := func(msg tea.Msg) {
-		if m, ok := msg.(QueryFileLogMsg); ok {
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test-session", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	// Make an HTTP request to the socket.
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialContext: unixDialer(sess.sock),
-		},
-		Timeout: 2 * time.Second,
-	}
-
-	resp, err := client.Get("http://localhost/tasks")
+	resp, err := unixHTTPClient(sess.sock).Get("http://localhost/tasks")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,38 +83,11 @@ func TestSessionGetTasks(t *testing.T) {
 }
 
 func TestSessionRestart(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	sess, _ := newTestSession(t, "test-session", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long"}),
 	)
 
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		if m, ok := msg.(QueryFileLogMsg); ok {
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test-session", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialContext: unixDialer(sess.sock),
-		},
-		Timeout: 2 * time.Second,
-	}
-
-	resp, err := client.Post("http://localhost/restart/root", "", nil)
+	resp, err := unixHTTPClient(sess.sock).Post("http://localhost/restart/root", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,35 +105,10 @@ func TestSessionRestart(t *testing.T) {
 }
 
 func TestSessionRestartSlashID(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	_, c := newTestSession(t, "test-session", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "apps/air/build", Type: "short"}),
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long", Dependencies: []string{"apps/air/build"}}),
 	)
-
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		if m, ok := msg.(QueryFileLogMsg); ok {
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test-session", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	c, err := connectTo(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	if err := c.Restart("apps/air/build"); err != nil {
 		t.Fatalf("Restart: %v", err)
@@ -198,80 +116,27 @@ func TestSessionRestartSlashID(t *testing.T) {
 }
 
 func TestSessionRestartNotFound(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	_, c := newTestSession(t, "test-session", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long"}),
 	)
 
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		if m, ok := msg.(QueryFileLogMsg); ok {
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test-session", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	c, err := connectTo(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = c.Restart("does/not/exist")
-	if err == nil {
+	if err := c.Restart("does/not/exist"); err == nil {
 		t.Fatal("expected error for unknown task, got nil")
 	}
 }
 
 func TestSessionEnableDisableLog(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
-		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long"}),
-	)
-
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// Track what messages are sent.
 	var lastMsg tea.Msg
 	send := func(msg tea.Msg) {
 		lastMsg = msg
-		switch m := msg.(type) {
-		case EnableFileLogMsg:
-			m.Reply <- true
-		case DisableFileLogMsg:
-			m.Reply <- true
-		case QueryFileLogMsg:
-			m.Reply <- false
-		}
+		defaultTestSend(msg)
 	}
 
-	sess, err := newSession("test-session", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	client := &http.Client{
-		Transport: &http.Transport{
-			DialContext: unixDialer(sess.sock),
-		},
-		Timeout: 2 * time.Second,
-	}
+	sess, _ := newTestSession(t, "test-session", send,
+		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long"}),
+	)
+	client := unixHTTPClient(sess.sock)
 
 	// Enable log.
 	resp, err := client.Post("http://localhost/log/root", "", nil)
@@ -304,40 +169,10 @@ func TestSessionEnableDisableLog(t *testing.T) {
 }
 
 func TestSessionLogSlashID(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	_, c := newTestSession(t, "test-session", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "apps/air/build", Type: "short"}),
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long", Dependencies: []string{"apps/air/build"}}),
 	)
-
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		switch m := msg.(type) {
-		case EnableFileLogMsg:
-			m.Reply <- true
-		case DisableFileLogMsg:
-			m.Reply <- true
-		case QueryFileLogMsg:
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test-session", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	c, err := connectTo(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	if _, err := c.EnableLog("apps/air/build"); err != nil {
 		t.Fatalf("EnableLog: %v", err)
@@ -413,16 +248,55 @@ func TestDuplicateSessionFails(t *testing.T) {
 
 // --- helpers ---
 
+func defaultTestSend(msg tea.Msg) {
+	switch m := msg.(type) {
+	case EnableFileLogMsg:
+		m.Reply <- true
+	case DisableFileLogMsg:
+		m.Reply <- true
+	case QueryFileLogMsg:
+		m.Reply <- false
+	}
+}
+
+func newTestSession(t *testing.T, name string, send func(tea.Msg), tasks ...task.Task) (*Session, *Client) {
+	t.Helper()
+	sock := tempSock(t)
+	lib := task.NewLibrary(tasks...)
+	r, err := runner.New(runner.RunTypeLong, t.TempDir(), lib, "root", &noopMultiWriter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if send == nil {
+		send = defaultTestSend
+	}
+	sess, err := newSession(name, t.TempDir(), sock, r, send)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	client, err := connectTo(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess, client
+}
+
+func unixHTTPClient(sock string) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return net.Dial("unix", sock)
+			},
+		},
+		Timeout: 2 * time.Second,
+	}
+}
+
 type noopMultiWriter struct{}
 
 func (n *noopMultiWriter) Writer(id string) io.Writer {
 	return io.Discard
-}
-
-func unixDialer(sock string) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return net.Dial("unix", sock)
-	}
 }
 
 // tempSock returns a short socket path suitable for Unix domain sockets

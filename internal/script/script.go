@@ -85,7 +85,7 @@ func (x *execution) run(ctx context.Context) error {
 	}
 
 	// Try SIGINT first.
-	if err := x.sigint(); err != nil {
+	if err := x.signal(syscall.SIGINT, "sigint"); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -97,7 +97,7 @@ func (x *execution) run(ctx context.Context) error {
 	}
 
 	// Resort to SIGKILL.
-	if err := x.sigkill(); err != nil {
+	if err := x.signal(syscall.SIGKILL, "sigkill"); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -156,24 +156,13 @@ func (x *execution) wait() <-chan error {
 	return exit
 }
 
-func (x *execution) sigint() error {
-	defer x.mu.Lock("sigint").Unlock()
+func (x *execution) signal(sig syscall.Signal, name string) error {
+	defer x.mu.Lock(name).Unlock()
 	if x.cmd == nil {
 		return nil
 	}
-	if err := syscall.Kill(-x.cmd.Process.Pid, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("sigint error: %w", err)
-	}
-	return nil
-}
-
-func (x *execution) sigkill() error {
-	defer x.mu.Lock("sigkill").Unlock()
-	if x.cmd == nil {
-		return nil
-	}
-	if err := syscall.Kill(-x.cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("sigkill error: %w", err)
+	if err := syscall.Kill(-x.cmd.Process.Pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("%s error: %w", name, err)
 	}
 	return nil
 }

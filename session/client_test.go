@@ -1,44 +1,16 @@
 package session
 
 import (
-	"io"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
-	"monks.co/run/runner"
 	"monks.co/run/task"
 )
 
 func TestClientStatus(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	_, client := newTestSession(t, "test", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "a", Type: "short"}),
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long", Dependencies: []string{"a"}}),
 	)
-
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		if m, ok := msg.(QueryFileLogMsg); ok {
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	client, err := connectTo(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	status, err := client.Status()
 	if err != nil {
@@ -54,34 +26,9 @@ func TestClientStatus(t *testing.T) {
 }
 
 func TestClientRestart(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	_, client := newTestSession(t, "test", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long"}),
 	)
-
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		if m, ok := msg.(QueryFileLogMsg); ok {
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	client, err := connectTo(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	// Should not error (task exists, invalidate is fire-and-forget).
 	if err := client.Restart("root"); err != nil {
@@ -90,39 +37,9 @@ func TestClientRestart(t *testing.T) {
 }
 
 func TestClientEnableDisableLog(t *testing.T) {
-	sock := tempSock(t)
-	taskDir := t.TempDir()
-
-	lib := task.NewLibrary(
+	_, client := newTestSession(t, "test", nil,
 		task.FuncTask(nil, task.TaskMetadata{ID: "root", Type: "long"}),
 	)
-
-	r, err := runner.New(runner.RunTypeLong, taskDir, lib, "root", &noopMultiWriter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	send := func(msg tea.Msg) {
-		switch m := msg.(type) {
-		case EnableFileLogMsg:
-			m.Reply <- true
-		case DisableFileLogMsg:
-			m.Reply <- true
-		case QueryFileLogMsg:
-			m.Reply <- false
-		}
-	}
-
-	sess, err := newSession("test", t.TempDir(), sock, r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	client, err := connectTo(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	path, err := client.EnableLog("root")
 	if err != nil {
@@ -143,11 +60,3 @@ func TestClientConnectNonexistent(t *testing.T) {
 		t.Fatal("expected error connecting to nonexistent socket")
 	}
 }
-
-// noopMultiWriter is also defined in session_test.go but that's the same
-// package, so we can reuse it. If not, define it here:
-var _ runner.MultiWriter = &noopMW{}
-
-type noopMW struct{}
-
-func (n *noopMW) Writer(id string) io.Writer { return io.Discard }

@@ -351,19 +351,7 @@ func tasklistText(tasks task.Library) string {
 }
 
 func versionText() string {
-	b := &strings.Builder{}
-	fmt.Fprintln(b, headerStyle.Render("VERSION"))
-	fmt.Fprintln(b, "  Version:", Version)
-	if Revision != "unknown" {
-		if DirtyBuild {
-			fmt.Fprintln(b, "  Dirty Build")
-			fmt.Fprintln(b, "  Last commit:", ReleaseDate)
-		} else {
-			fmt.Fprintln(b, "  Revision:", Revision)
-			fmt.Fprintln(b, "  Committed:", ReleaseDate)
-		}
-	}
-	return b.String()
+	return headerStyle.Render("VERSION") + "\n" + versionInline()
 }
 
 func creditsText() string {

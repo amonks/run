@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"monks.co/run/internal/color"
 	"monks.co/run/internal/help"
 	"monks.co/run/logview"
-	"charm.land/lipgloss/v2"
 )
 
 type styles struct {
@@ -44,67 +44,68 @@ func (m *tuiModel) styles(width, height int, focus focusArea) *styles {
 	out := &styles{}
 	globalStyleCache[key] = out
 
-	// set width stuff
-	switch focus {
-	case focusLogs, focusSearch:
-		if width < 64 {
-			out.menuWidth = 0
-			out.logWidth = width
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				return ""
+	menuItemRenderer := func(indent string, focused bool) func(id, spinner, marker string, index int, isSelected bool) string {
+		itemStyle := lipgloss.NewStyle().Foreground(color.XXXLight).Inline(true).MaxWidth(out.menuWidth).Width(out.menuWidth)
+		return func(id, spinner, marker string, index int, isSelected bool) string {
+			taskStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Inline(true)
+			line := fmt.Sprintf("%s%s %s %2.1d %s", indent, marker, spinner, index, taskStyle.Render("• "+id))
+			if focused {
+				return itemStyle.Render(line)
 			}
-		} else if width < 128 {
-			out.menuWidth = min(width, 8)
-			out.logWidth = max(0, width-out.menuWidth)
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				dotStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Underline(isSelected).Inline(true)
-				return fmt.Sprintf("%s %2.1d %s", spinner, index, dotStyle.Render("•"))
-			}
-		} else if width < 256 {
-			out.menuWidth = min(width, m.longestIDLength+11)
-			out.logWidth = max(0, width-out.menuWidth)
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				taskStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Inline(true)
-				return fmt.Sprintf("%s %s %2.1d %s", marker, spinner, index, taskStyle.Render("• "+id))
-			}
-		} else {
-			out.menuWidth = min(width, m.longestIDLength+19)
-			out.logWidth = max(0, width-out.menuWidth)
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				taskStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Inline(true)
-				return fmt.Sprintf("  %s %s %2.1d %s", marker, spinner, index, taskStyle.Render("• "+id))
-			}
-		}
-	case focusMenu:
-		if width < 32 {
-			out.menuWidth = width
-			out.logWidth = 0
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				taskStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Inline(true)
-				itemStyle := lipgloss.NewStyle().Foreground(color.XXXLight).Inline(true).MaxWidth(out.menuWidth).Width(out.menuWidth)
-				return itemStyle.Render(fmt.Sprintf("%s %s %2.1d %s", marker, spinner, index, taskStyle.Render("• "+id)))
-			}
-		} else if width < 256 {
-			out.menuWidth = min(width, m.longestIDLength+11)
-			out.logWidth = max(0, width-out.menuWidth)
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				taskStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Inline(true)
-				itemStyle := lipgloss.NewStyle().Foreground(color.XXXLight).Inline(true).MaxWidth(out.menuWidth).Width(out.menuWidth)
-				return itemStyle.Render(fmt.Sprintf("%s %s %2.1d %s", marker, spinner, index, taskStyle.Render("• "+id)))
-			}
-		} else {
-			out.menuWidth = min(width, m.longestIDLength+19)
-			out.logWidth = max(0, width-out.menuWidth)
-			out.renderMenuItem = func(id string, spinner string, marker string, index int, isSelected bool) string {
-				taskStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Inline(true)
-				itemStyle := lipgloss.NewStyle().Foreground(color.XXXLight).Inline(true).MaxWidth(out.menuWidth).Width(out.menuWidth)
-				return itemStyle.Render(fmt.Sprintf("  %s %s %2.1d %s", marker, spinner, index, taskStyle.Render("• "+id)))
-			}
+			return line
 		}
 	}
 
+	// set width stuff
+	switch focus {
+	case focusLogs, focusSearch:
+		switch {
+		case width < 64:
+			out.menuWidth = 0
+			out.logWidth = width
+			out.renderMenuItem = func(id, spinner, marker string, index int, isSelected bool) string {
+				return ""
+			}
+		case width < 128:
+			out.menuWidth = min(width, 8)
+			out.logWidth = max(0, width-out.menuWidth)
+			out.renderMenuItem = func(id, spinner, marker string, index int, isSelected bool) string {
+				dotStyle := lipgloss.NewStyle().Foreground(color.Hash(id)).Underline(isSelected).Inline(true)
+				return fmt.Sprintf("%s %2.1d %s", spinner, index, dotStyle.Render("•"))
+			}
+		case width < 256:
+			out.menuWidth = min(width, m.longestIDLength+11)
+			out.logWidth = max(0, width-out.menuWidth)
+			out.renderMenuItem = menuItemRenderer("", false)
+		default:
+			out.menuWidth = min(width, m.longestIDLength+19)
+			out.logWidth = max(0, width-out.menuWidth)
+			out.renderMenuItem = menuItemRenderer("  ", false)
+		}
+	case focusMenu:
+		indent := ""
+		switch {
+		case width < 32:
+			out.menuWidth = width
+			out.logWidth = 0
+		case width < 256:
+			out.menuWidth = min(width, m.longestIDLength+11)
+			out.logWidth = max(0, width-out.menuWidth)
+		default:
+			out.menuWidth = min(width, m.longestIDLength+19)
+			out.logWidth = max(0, width-out.menuWidth)
+			indent = "  "
+		}
+		out.renderMenuItem = menuItemRenderer(indent, true)
+	}
+
+	logsFocused := focus == focusLogs || focus == focusSearch
+	headerLine := func() string {
+		return hr(out.menuWidth, !logsFocused) + hr(out.logWidth, logsFocused)
+	}
+
 	// set height stuff
-	switch true {
+	switch {
 	case height <= 2:
 		// no header or footer
 		out.menuHeight, out.logHeight = height, height
@@ -112,44 +113,33 @@ func (m *tuiModel) styles(width, height int, focus focusArea) *styles {
 		// add footer
 		out.includeFooter = true
 		out.menuHeight, out.logHeight = height-1, height-1
-		out.footer = footerShort
+		out.footer = footerStyle
 	case height < 12:
 		// add header
 		out.includeHeader, out.includeFooter = true, true
 		out.menuHeight, out.logHeight = height-2, height-2
 		out.headerLeft, out.headerRight = headerShortActive, headerShortInactive
-		switch focus {
-		case focusLogs, focusSearch:
+		if logsFocused {
 			out.headerLeft, out.headerRight = headerShortInactive, headerShortActive
 		}
-		out.footer = footerShort
+		out.footer = footerStyle
 	case height < 24:
 		// big header
 		out.includeHeader, out.includeFooter = true, true
-		switch focus {
-		case focusLogs, focusSearch:
-			out.headerLine = hr(out.menuWidth, false) + hr(out.logWidth, true)
-		default:
-			out.headerLine = hr(out.menuWidth, true) + hr(out.logWidth, false)
-		}
+		out.headerLine = headerLine()
 		out.menuHeight, out.logHeight = height-3, height-3
 		out.headerLeft, out.headerRight = headerTall, headerTall
-		out.footer = footerShort
+		out.footer = footerStyle
 	default:
 		// big footer with help
 		out.includeHeader, out.includeFooter = true, true
-		switch focus {
-		case focusLogs, focusSearch:
-			out.headerLine = hr(out.menuWidth, false) + hr(out.logWidth, true)
-		default:
-			out.headerLine = hr(out.menuWidth, true) + hr(out.logWidth, false)
-		}
+		out.headerLine = headerLine()
 		out.footerLine = out.headerLine
 		out.includeInlineHelp = true
 		out.inlineHelpWidth, out.inlineHelpHeight = width-4, 2
 		out.menuHeight, out.logHeight = height-6, height-6
 		out.headerLeft, out.headerRight = headerTall, headerTall
-		out.footer = footerTall
+		out.footer = footerStyle
 	}
 
 	// these are just derived from the dimensions
@@ -191,10 +181,7 @@ var (
 	headerShortInactive = lipgloss.NewStyle().
 				Padding(0, 2).
 				Foreground(color.XXLight)
-	footerShort = lipgloss.NewStyle().
-			Padding(0, 2).
-			Foreground(color.XXLight)
-	footerTall = lipgloss.NewStyle().
+	footerStyle = lipgloss.NewStyle().
 			Padding(0, 2).
 			Foreground(color.XXLight)
 

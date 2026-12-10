@@ -4,13 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"regexp"
 	"sync"
-)
 
-// ansiRegexp matches ANSI escape codes. Duplicated from runner/ansi.go.
-var ansiRegexp = regexp.MustCompile(
-	"[\u001B\u009B][[\\]()#;?]*(?:(?:(?:[a-zA-Z\\d]*(?:;[a-zA-Z\\d]*)*)?\u0007)|(?:(?:\\d{1,4}(?:;\\d{0,4})*)?[\\dA-PRZcf-ntqry=><~]))",
+	"monks.co/run/runner"
 )
 
 // Writer is a test MultiWriter that records per-stream and combined output.
@@ -67,7 +63,7 @@ type streamWriter struct {
 }
 
 func (sw *streamWriter) Write(p []byte) (int, error) {
-	clean := ansiRegexp.ReplaceAll(p, nil)
+	clean := runner.StripANSIEscapeCodes(string(p))
 
 	sw.parent.mu.Lock()
 	defer sw.parent.mu.Unlock()
@@ -77,7 +73,7 @@ func (sw *streamWriter) Write(p []byte) (int, error) {
 		buf = &bytes.Buffer{}
 		sw.parent.streams[sw.id] = buf
 	}
-	buf.Write(clean)
+	buf.WriteString(clean)
 	fmt.Fprintf(&sw.parent.combined, "[%s] %s", sw.id, clean)
 	return len(p), nil
 }

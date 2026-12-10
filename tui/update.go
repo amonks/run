@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	zone "github.com/lrstanley/bubblezone/v2"
 	"monks.co/run/internal/help"
 	"monks.co/run/logview"
 	"monks.co/run/runner"
 	"monks.co/run/session"
-	"charm.land/bubbles/v2/spinner"
-	tea "charm.land/bubbletea/v2"
-	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -426,7 +426,7 @@ func scrollMenu(offset, selected, total, height, delta int) (int, int) {
 }
 
 // menuVisibleRange returns the [start, end) range of task indices rendered
-// for a given scroll offset, mirroring the windowing logic in renderMenu.
+// for a given scroll offset, shared by renderMenu and scroll calculation.
 func menuVisibleRange(offset, total, height int) (int, int) {
 	taskSlots := height
 	if offset > 0 {

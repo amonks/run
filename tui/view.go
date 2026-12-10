@@ -129,17 +129,9 @@ func (m *tuiModel) renderMenu(styles *styles) string {
 	}
 
 	// Final visible window computation.
+	_, end := menuVisibleRange(offset, total, height)
 	showUp := offset > 0
-	taskSlots := height
-	if showUp {
-		taskSlots--
-	}
-	end := min(offset+taskSlots, total)
 	showDown := end < total
-	if showDown {
-		taskSlots--
-		end = min(offset+taskSlots, total)
-	}
 
 	m.menuScrollOffset = offset
 

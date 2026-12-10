@@ -20,6 +20,14 @@ type mode struct {
 	after       func() string // if set, rendered after flags
 }
 
+func invValue(inv any) (reflect.Value, reflect.Type) {
+	rv := reflect.ValueOf(inv)
+	if rv.Kind() == reflect.Pointer {
+		rv = rv.Elem()
+	}
+	return rv, rv.Type()
+}
+
 // registerFlags walks all modes, reflects over their inv structs, and
 // registers each flag with the stdlib flag package. When the same flag
 // name appears in multiple modes, it is registered once and all struct
@@ -31,12 +39,10 @@ func registerFlags(modes []mode) {
 		if m.inv == nil {
 			continue
 		}
-		rv := reflect.ValueOf(m.inv)
-		if rv.Kind() != reflect.Pointer {
+		rv, rt := invValue(m.inv)
+		if !rv.CanAddr() {
 			panic(fmt.Sprintf("mode %q inv must be a pointer to a struct", m.name))
 		}
-		rv = rv.Elem()
-		rt := rv.Type()
 		for j := 0; j < rt.NumField(); j++ {
 			field := rt.Field(j)
 			flagName := field.Tag.Get("flag")
@@ -86,11 +92,7 @@ func syncSharedFlags(modes []mode) {
 		if m.inv == nil {
 			continue
 		}
-		rv := reflect.ValueOf(m.inv)
-		if rv.Kind() == reflect.Pointer {
-			rv = rv.Elem()
-		}
-		rt := rv.Type()
+		rv, rt := invValue(m.inv)
 		for j := 0; j < rt.NumField(); j++ {
 			field := rt.Field(j)
 			flagName := field.Tag.Get("flag")
@@ -145,11 +147,7 @@ func matchesMode(m *mode, setFlags map[string]bool, posArg string) bool {
 	if m.inv == nil {
 		return false
 	}
-	rv := reflect.ValueOf(m.inv)
-	if rv.Kind() == reflect.Pointer {
-		rv = rv.Elem()
-	}
-	rt := rv.Type()
+	_, rt := invValue(m.inv)
 
 	modeFlags := map[string]bool{}
 	hasRequiredPos := false
@@ -248,11 +246,7 @@ func renderModeHelp(m mode) string {
 
 	// Render flags from the inv struct.
 	if m.inv != nil {
-		rv := reflect.ValueOf(m.inv)
-		if rv.Kind() == reflect.Pointer {
-			rv = rv.Elem()
-		}
-		rt := rv.Type()
+		_, rt := invValue(m.inv)
 		for field := range rt.Fields() {
 			flagName := field.Tag.Get("flag")
 			if flagName == "" {
@@ -312,11 +306,7 @@ func setPositional(m *mode) {
 	if m.inv == nil || posArg == "" {
 		return
 	}
-	rv := reflect.ValueOf(m.inv)
-	if rv.Kind() == reflect.Pointer {
-		rv = rv.Elem()
-	}
-	rt := rv.Type()
+	rv, rt := invValue(m.inv)
 	for j := 0; j < rt.NumField(); j++ {
 		field := rt.Field(j)
 		if field.Tag.Get("pos") != "" {

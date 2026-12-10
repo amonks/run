@@ -116,12 +116,7 @@ func (m *Model) SetQuery(query string) {
 }
 
 func (m *Model) MoveResultIndex(by int) {
-	m.resultInStatusbar = true
-	m.resultIndex = modulo(m.resultIndex+by, len(m.results))
-	if m.resultIndex < len(m.results) {
-		result := m.results[m.resultIndex]
-		m.scrollPosition = result.line
-	}
+	m.SetResultIndex(m.resultIndex + by)
 }
 
 func (m *Model) SetResultIndex(index int) {

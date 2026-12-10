@@ -111,7 +111,7 @@ func (s *Session) handleGetTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Session) handleEnableLog(w http.ResponseWriter, r *http.Request) {
-	id := decodeTaskID(r.PathValue("id"))
+	id := r.PathValue("id")
 	path := LogFilePath(s.name, s.dir, id)
 	reply := make(chan bool, 1)
 	s.send(EnableFileLogMsg{TaskID: id, Path: path, Reply: reply})
@@ -124,7 +124,7 @@ func (s *Session) handleEnableLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Session) handleDisableLog(w http.ResponseWriter, r *http.Request) {
-	id := decodeTaskID(r.PathValue("id"))
+	id := r.PathValue("id")
 	reply := make(chan bool, 1)
 	s.send(DisableFileLogMsg{TaskID: id, Reply: reply})
 	<-reply
@@ -132,7 +132,7 @@ func (s *Session) handleDisableLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Session) handleRestart(w http.ResponseWriter, r *http.Request) {
-	id := decodeTaskID(r.PathValue("id"))
+	id := r.PathValue("id")
 	if !s.run.Tasks().Has(id) {
 		http.Error(w, fmt.Sprintf("task %q not found", id), http.StatusNotFound)
 		return
@@ -168,12 +168,6 @@ type DisableFileLogMsg struct {
 type QueryFileLogMsg struct {
 	TaskID string
 	Reply  chan<- bool
-}
-
-func decodeTaskID(raw string) string {
-	// Path values from net/http already handle percent-encoding.
-	// Also support dash-separated slugs for convenience.
-	return raw
 }
 
 func statusString(str string) string {

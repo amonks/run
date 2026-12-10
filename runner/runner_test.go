@@ -32,18 +32,7 @@ func runTypeFor(tasks task.Library, rootID string) runner.RunType {
 // a channel. It also returns a cancel function to stop the run.
 func startRun(t *testing.T, tasks []task.Task, rootID string, mw runner.MultiWriter) (context.CancelFunc, <-chan error) {
 	t.Helper()
-
-	lib := task.NewLibrary(tasks...)
-	r, err := runner.New(runTypeFor(lib, rootID), ".", lib, rootID, mw)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	errs := make(chan error, 1)
-	go func() {
-		errs <- r.Start(ctx)
-	}()
+	_, cancel, errs := startRunWithHandle(t, tasks, rootID, mw)
 	return cancel, errs
 }
 
@@ -64,6 +53,19 @@ func startRunWithHandle(t *testing.T, tasks []task.Task, rootID string, mw runne
 		errs <- r.Start(ctx)
 	}()
 	return r, cancel, errs
+}
+
+func countingLongTask(meta task.TaskMetadata) (task.Task, *atomic.Int32) {
+	meta.Type = "long"
+	var count atomic.Int32
+	tk := task.FuncTask(func(ctx context.Context, onReady chan<- struct{}, w io.Writer) error {
+		count.Add(1)
+		fmt.Fprintf(w, "! %s: start\n", meta.ID)
+		close(onReady)
+		<-ctx.Done()
+		return ctx.Err()
+	}, meta)
+	return tk, &count
 }
 
 // waitFor waits for the error channel with a timeout.
@@ -258,16 +260,8 @@ func TestWatchTriggeredRestartLongTask(t *testing.T) {
 		restore := watcher.Mock()
 		defer restore()
 
-		var startCount atomic.Int32
-		tk := task.FuncTask(func(ctx context.Context, onReady chan<- struct{}, w io.Writer) error {
-			startCount.Add(1)
-			w.Write([]byte("! server: start\n"))
-			close(onReady)
-			<-ctx.Done()
-			return ctx.Err()
-		}, task.TaskMetadata{
+		tk, startCount := countingLongTask(task.TaskMetadata{
 			ID:    "server",
-			Type:  "long",
 			Watch: []string{"src"},
 		})
 
@@ -305,16 +299,8 @@ func TestTriggerCompletionCausesRestart(t *testing.T) {
 		// task. When it completes, the main task should be restarted.
 		trigger := fixtures.NewTask("lint", "short")
 
-		var startCount atomic.Int32
-		main := task.FuncTask(func(ctx context.Context, onReady chan<- struct{}, w io.Writer) error {
-			startCount.Add(1)
-			w.Write([]byte("! server: start\n"))
-			close(onReady)
-			<-ctx.Done()
-			return ctx.Err()
-		}, task.TaskMetadata{
+		main, startCount := countingLongTask(task.TaskMetadata{
 			ID:       "server",
-			Type:     "long",
 			Triggers: []string{"lint"},
 		})
 
@@ -344,16 +330,8 @@ func TestWatchEventOnTriggerCausesCascade(t *testing.T) {
 
 		trigger := fixtures.NewTask("codegen", "short").WithWatch("schema")
 
-		var startCount atomic.Int32
-		main := task.FuncTask(func(ctx context.Context, onReady chan<- struct{}, w io.Writer) error {
-			startCount.Add(1)
-			w.Write([]byte("! app: start\n"))
-			close(onReady)
-			<-ctx.Done()
-			return ctx.Err()
-		}, task.TaskMetadata{
+		main, startCount := countingLongTask(task.TaskMetadata{
 			ID:       "app",
-			Type:     "long",
 			Triggers: []string{"codegen"},
 		})
 
@@ -392,16 +370,8 @@ func TestDepRerunDoesNotRestartLongTask(t *testing.T) {
 
 		dep := fixtures.NewTask("compile", "short").WithWatch("src")
 
-		var startCount atomic.Int32
-		main := task.FuncTask(func(ctx context.Context, onReady chan<- struct{}, w io.Writer) error {
-			startCount.Add(1)
-			w.Write([]byte("! server: start\n"))
-			close(onReady)
-			<-ctx.Done()
-			return ctx.Err()
-		}, task.TaskMetadata{
+		main, startCount := countingLongTask(task.TaskMetadata{
 			ID:           "server",
-			Type:         "long",
 			Dependencies: []string{"compile"},
 		})
 
@@ -564,16 +534,8 @@ func TestInvalidateRestartsRunningTask(t *testing.T) {
 
 		mw := fixtures.NewWriter()
 
-		var startCount atomic.Int32
-		tk := task.FuncTask(func(ctx context.Context, onReady chan<- struct{}, w io.Writer) error {
-			startCount.Add(1)
-			w.Write([]byte("! worker: start\n"))
-			close(onReady)
-			<-ctx.Done()
-			return ctx.Err()
-		}, task.TaskMetadata{
-			ID:   "worker",
-			Type: "long",
+		tk, startCount := countingLongTask(task.TaskMetadata{
+			ID: "worker",
 		})
 
 		r, cancel, errs := startRunWithHandle(t, []task.Task{tk}, "worker", mw)
