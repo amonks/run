@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 	"github.com/muesli/reflow/indent"
 	"github.com/muesli/reflow/wordwrap"
 	"golang.org/x/term"
-	"monks.co/run/internal/color"
 	"monks.co/run/printer"
 	"monks.co/run/runner"
 	"monks.co/run/session"
@@ -30,19 +30,19 @@ import (
 
 type RunInvocation struct {
 	Task string   `pos:"0" required:"true"`
-	Dir  string   `flag:"dir" default:"." usage:"Look for a root taskfile in the given directory."`
+	Dir  string   `flag:"dir" alias:"C" default:"." usage:"Look for a root taskfile in the given directory."`
 	Skip []string `flag:"skip" usage:"Skip a task, replacing it with a no-op stub. Can be passed more than once."`
-	UI   string   `flag:"ui" usage:"Force a particular ui. Legal values are 'tui' and 'printer'."`
+	UI   string   `flag:"ui" usage:"Select the UI ('tui' or 'printer'). Defaults to 'tui' for long tasks when stdout is a TTY, and 'printer' otherwise (for short tasks or non-TTY stdout)."`
 }
 
 type InspectInvocation struct {
 	Task string `pos:"0"`
-	Dir  string `flag:"dir" default:"." usage:"Look for a root taskfile in the given directory."`
+	Dir  string `flag:"dir" alias:"C" default:"." usage:"Look for a root taskfile in the given directory."`
 	List bool   `flag:"list" required:"true" usage:"Display the task list and exit. If run is invoked with both -list and a task ID, that task's dependencies are displayed."`
 }
 
 type SessionInvocation struct {
-	Dir     string `flag:"dir" default:"." usage:"Look for a root taskfile in the given directory."`
+	Dir     string `flag:"dir" alias:"C" default:"." usage:"Look for a root taskfile in the given directory."`
 	Name    string `flag:"session" required:"true" usage:"The name of the task you started (e.g. dev)."`
 	Status  bool   `flag:"status" usage:"Show whether each task is running, failed, or done."`
 	Restart string `flag:"restart" usage:"Restart a task. Useful after changing code."`
@@ -60,189 +60,312 @@ type InfoInvocation struct {
 
 // --- Mode definitions ---
 
-var runInv RunInvocation
-var inspectInv InspectInvocation
-var sessionInv SessionInvocation
-var infoInv InfoInvocation
-
-var modes = []mode{
-	{
-		name:        "RUNNING TASKS",
-		description: "Execute a task and its dependencies.",
-		usage:       "run [flags] <task>",
-		inv:         &runInv,
-	},
-	{
-		name:        "INTERACTING WITH RUNNING TASKS",
-		description: "In addition to the TUI, you can check on and control long-running tasks from the command line. Use -session with the name of the task you started (e.g. if you ran `run dev`, use -session=dev).",
-		examples: []string{
-			"run -session=<name> -status",
-			"run -session=<name> -restart=<task>",
-			"run -session=<name> -log=<task>",
-			"run -session=<name> -nolog=<task>",
+func newModes(runInv *RunInvocation, inspectInv *InspectInvocation, sessionInv *SessionInvocation, infoInv *InfoInvocation) []mode {
+	return []mode{
+		{
+			name:        "RUNNING TASKS",
+			description: "Execute a task and its dependencies.",
+			usage:       "run [flags] <task>",
+			inv:         runInv,
 		},
-		inv: &sessionInv,
-	},
-	{
-		name:        "INSPECTING THE TASKFILE",
-		description: "Display information about the taskfile.",
-		examples: []string{
-			"run -list",
-			"run -list <task>",
+		{
+			name:        "INTERACTING WITH RUNNING TASKS",
+			description: "In addition to the TUI, you can check on and control long-running tasks from the command line. Use -session with the name of the task you started (e.g. if you ran `run dev`, use -session=dev).",
+			examples: []string{
+				"run -session=<name> -status",
+				"run -session=<name> -restart=<task>",
+				"run -session=<name> -log=<task>",
+				"run -session=<name> -nolog=<task>",
+			},
+			inv: sessionInv,
 		},
-		inv: &inspectInv,
-	},
-	{
-		name: "ABOUT",
-		inv:  &infoInv,
-		after: func() string {
-			return versionInline() + "\n" + licenseInline()
+		{
+			name:        "INSPECTING THE TASKFILE",
+			description: "Display information about the taskfile.",
+			examples: []string{
+				"run -list",
+				"run -list <task>",
+			},
+			inv: inspectInv,
 		},
-	},
-}
-
-func init() {
-	registerFlags(modes)
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "\n"+renderHelp(modes))
+		{
+			name: "ABOUT",
+			inv:  infoInv,
+			after: func() string {
+				return versionInline() + "\n" + licenseInline()
+			},
+		},
 	}
 }
 
 func main() {
-	flag.Parse()
-	syncSharedFlags(modes)
+	stdoutIsTTY := term.IsTerminal(int(os.Stdout.Fd()))
+	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, stdoutIsTTY))
+}
 
-	m := resolveMode(modes)
-	if m == nil {
-		fmt.Println(renderHelp(modes))
-		os.Exit(0)
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, stdoutIsTTY bool) int {
+	var (
+		runInv     RunInvocation
+		inspectInv InspectInvocation
+		sessionInv SessionInvocation
+		infoInv    InfoInvocation
+	)
+	modes := newModes(&runInv, &inspectInv, &sessionInv, &infoInv)
+	styles := newCLIStyles(stdoutIsTTY)
+
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	registerFlags(fs, modes)
+
+	posArgs, flagCounts, err := parseInterspersed(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, renderHelp(fs, modes, styles))
+			return 0
+		}
+		writeUsageError(stderr, err.Error())
+		return 2
 	}
-	setPositional(m)
+	syncSharedFlags(fs, modes)
+	setFlags := visitedFlags(fs)
+
+	if infoInv.Help {
+		fmt.Fprintln(stdout, renderHelp(fs, modes, styles))
+		return 0
+	}
+
+	if len(posArgs) > 1 {
+		writeUsageError(stderr, fmt.Sprintf("expected at most one task argument, got %d (%s)", len(posArgs), strings.Join(posArgs, ", ")))
+		return 2
+	}
+	var posArg string
+	if len(posArgs) == 1 {
+		posArg = posArgs[0]
+	}
+
+	if len(setFlags) == 0 && posArg == "" {
+		fmt.Fprintln(stdout, renderHelp(fs, modes, styles))
+		return 0
+	}
+
+	if !validUI(runInv.UI) {
+		writeUsageError(stderr, fmt.Sprintf("invalid value %q for flag -ui (expected 'tui' or 'printer')", runInv.UI))
+		return 2
+	}
+
+	m := resolveMode(modes, setFlags, posArg)
+	if m == nil {
+		writeUsageError(stderr, diagnoseModeError(modes, setFlags, posArg))
+		return 2
+	}
+	setPositional(m, posArg)
 
 	switch m.inv.(type) {
 	case *InfoInvocation:
-		handleInfo()
+		return handleInfo(&infoInv, stdout, stderr, styles)
 	case *InspectInvocation:
-		handleInspect()
+		return handleInspect(&inspectInv, stdout, stderr, styles)
 	case *SessionInvocation:
-		handleSession()
+		return handleSession(&sessionInv, setFlags, flagCounts, stdout, stderr, stdoutIsTTY)
 	case *RunInvocation:
-		handleRun()
+		return handleRun(&runInv, stdin, stdout, stderr, stdoutIsTTY)
+	default:
+		return 2
 	}
 }
 
-func handleInfo() {
+func writeUsageError(stderr io.Writer, msg string) {
+	fmt.Fprintf(stderr, "run: %s\nrun 'run -help' for usage\n", msg)
+}
+
+func validUI(ui string) bool {
+	return ui == "" || ui == "tui" || ui == "printer"
+}
+
+func handleInfo(inv *InfoInvocation, stdout, stderr io.Writer, styles cliStyles) int {
+	var active []string
+	if inv.Version {
+		active = append(active, "-version")
+	}
+	if inv.License {
+		active = append(active, "-license")
+	}
+	if inv.Credits {
+		active = append(active, "-credits")
+	}
+	if inv.Contributors {
+		active = append(active, "-contributors")
+	}
+	if len(active) == 0 {
+		writeUsageError(stderr, "no info flag enabled")
+		return 2
+	}
+	if len(active) > 1 {
+		writeUsageError(stderr, fmt.Sprintf("only one info flag may be specified at a time (got %s)", strings.Join(active, ", ")))
+		return 2
+	}
+
 	switch {
-	case infoInv.Version:
-		fmt.Println(versionText())
-	case infoInv.Help:
-		fmt.Println("\n" + renderHelp(modes))
-	case infoInv.License:
-		fmt.Println("\n" + licenseText())
-	case infoInv.Credits:
-		fmt.Print(creditsText())
-	case infoInv.Contributors:
-		fmt.Print(contributorsText())
+	case inv.Version:
+		fmt.Fprintln(stdout, versionText(styles))
+	case inv.License:
+		fmt.Fprintln(stdout, licenseText(styles))
+	case inv.Credits:
+		fmt.Fprint(stdout, creditsText(styles))
+	case inv.Contributors:
+		fmt.Fprint(stdout, contributorsText(styles))
 	}
+	return 0
 }
 
-func handleInspect() {
-	allTasks, err := taskfile.Load(inspectInv.Dir, inspectInv.Task)
-	if err != nil {
-		fmt.Println("Error loading tasks:")
-		fmt.Println(err)
-		os.Exit(1)
+func handleInspect(inv *InspectInvocation, stdout, stderr io.Writer, styles cliStyles) int {
+	if !inv.List {
+		writeUsageError(stderr, "-list must be true")
+		return 2
 	}
-	if inspectInv.Task != "" {
-		if !allTasks.Has(inspectInv.Task) {
-			fmt.Printf("Task %q not found.\n", inspectInv.Task)
-			fmt.Println("Run `run -list` for more information about the available tasks.")
-			os.Exit(1)
+	allTasks, err := taskfile.Load(inv.Dir, inv.Task)
+	if err != nil {
+		fmt.Fprintf(stderr, "run: error loading tasks:\n%s\n", err)
+		return 1
+	}
+	if inv.Task != "" {
+		if !allTasks.Has(inv.Task) {
+			writeUnknownTask(stderr, "unknown task", inv.Task, allTasks.IDs())
+			return 1
 		}
-		fmt.Println(tasklistText(allTasks.Subtree(inspectInv.Task)))
+		fmt.Fprintln(stdout, tasklistText(allTasks.Subtree(inv.Task), styles))
 	} else {
-		fmt.Println(tasklistText(allTasks))
+		fmt.Fprintln(stdout, tasklistText(allTasks, styles))
 	}
+	return 0
 }
 
-func handleSession() {
-	absDir, err := filepath.Abs(sessionInv.Dir)
-	if err != nil {
-		fmt.Printf("Error resolving directory: %s\n", err)
-		os.Exit(1)
+func handleSession(inv *SessionInvocation, setFlags map[string]bool, flagCounts map[string]int, stdout, stderr io.Writer, stdoutIsTTY bool) int {
+	for _, name := range []string{"session", "restart", "log", "nolog"} {
+		if flagCounts[name] > 1 {
+			writeUsageError(stderr, fmt.Sprintf("-%s may only be specified once", name))
+			return 2
+		}
+	}
+	if inv.Name == "" {
+		writeUsageError(stderr, "-session requires a non-empty session name")
+		return 2
 	}
 
-	client, err := session.Connect(sessionInv.Name, absDir)
+	var ops []string
+	if inv.Status {
+		ops = append(ops, "-status")
+	}
+	if setFlags["log"] {
+		ops = append(ops, "-log")
+	}
+	if setFlags["nolog"] {
+		ops = append(ops, "-nolog")
+	}
+	if setFlags["restart"] {
+		ops = append(ops, "-restart")
+	}
+	if len(ops) == 0 {
+		writeUsageError(stderr, "no session operation specified; use one of -status, -log, -nolog, or -restart")
+		return 2
+	}
+	if len(ops) > 1 {
+		writeUsageError(stderr, fmt.Sprintf("only one session operation may be specified at a time (got %s)", strings.Join(ops, ", ")))
+		return 2
+	}
+	if setFlags["log"] && inv.Log == "" {
+		writeUsageError(stderr, "-log requires a non-empty task ID")
+		return 2
+	}
+	if setFlags["nolog"] && inv.Nolog == "" {
+		writeUsageError(stderr, "-nolog requires a non-empty task ID")
+		return 2
+	}
+	if setFlags["restart"] && inv.Restart == "" {
+		writeUsageError(stderr, "-restart requires a non-empty task ID")
+		return 2
+	}
+
+	absDir, err := filepath.Abs(inv.Dir)
 	if err != nil {
-		fmt.Printf("Error connecting to session '%s': %s\n", sessionInv.Name, err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "run: error resolving directory: %s\n", err)
+		return 1
+	}
+
+	client, err := session.Connect(inv.Name, absDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "run: error connecting to session %q: %s\n", inv.Name, err)
+		return 1
 	}
 
 	switch {
-	case sessionInv.Status:
+	case inv.Status:
 		status, err := client.Status()
 		if err != nil {
-			fmt.Printf("Error: %s\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "run: %s\n", err)
+			return 1
 		}
-		if term.IsTerminal(int(os.Stdout.Fd())) {
+		if stdoutIsTTY {
 			for _, t := range status.Tasks {
 				logIndicator := ""
 				if t.Log {
 					logIndicator = "  [log]"
 				}
-				fmt.Printf("%-40s %s%s\n", t.ID, t.Status, logIndicator)
+				fmt.Fprintf(stdout, "%-40s %s%s\n", t.ID, t.Status, logIndicator)
 			}
 		} else {
-			enc := jsontext.NewEncoder(os.Stdout, jsontext.WithIndent("  "), json.Deterministic(true))
-			json.MarshalEncode(enc, status)
+			enc := jsontext.NewEncoder(stdout, jsontext.WithIndent("  "), json.Deterministic(true))
+			if err := json.MarshalEncode(enc, status); err != nil {
+				fmt.Fprintf(stderr, "run: %s\n", err)
+				return 1
+			}
 		}
 
-	case sessionInv.Log != "":
-		path, err := client.EnableLog(sessionInv.Log)
+	case inv.Log != "":
+		path, err := client.EnableLog(inv.Log)
 		if err != nil {
-			fmt.Printf("Error: %s\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "run: %s\n", err)
+			return 1
 		}
-		fmt.Printf("logging to %s\n", path)
+		fmt.Fprintf(stdout, "logging to %s\n", path)
 
-	case sessionInv.Nolog != "":
-		if err := client.DisableLog(sessionInv.Nolog); err != nil {
-			fmt.Printf("Error: %s\n", err)
-			os.Exit(1)
+	case inv.Nolog != "":
+		if err := client.DisableLog(inv.Nolog); err != nil {
+			fmt.Fprintf(stderr, "run: %s\n", err)
+			return 1
 		}
-		fmt.Println("file logging disabled")
+		fmt.Fprintln(stdout, "file logging disabled")
 
-	case sessionInv.Restart != "":
-		if err := client.Restart(sessionInv.Restart); err != nil {
-			fmt.Printf("Error: %s\n", err)
-			os.Exit(1)
+	case inv.Restart != "":
+		if err := client.Restart(inv.Restart); err != nil {
+			fmt.Fprintf(stderr, "run: %s\n", err)
+			return 1
 		}
-		fmt.Printf("restarted %s\n", sessionInv.Restart)
-
-	default:
-		fmt.Println("No session operation specified. Use -status, -log, -nolog, or -restart.")
-		os.Exit(1)
+		fmt.Fprintf(stdout, "restarted %s\n", inv.Restart)
 	}
+	return 0
 }
 
-func handleRun() {
-	allTasks, err := taskfile.Load(runInv.Dir, runInv.Task)
+func handleRun(inv *RunInvocation, stdin io.Reader, stdout, stderr io.Writer, stdoutIsTTY bool) int {
+	targets := make([]string, 0, 1+len(inv.Skip))
+	targets = append(targets, inv.Task)
+	targets = append(targets, inv.Skip...)
+	allTasks, err := taskfile.Load(inv.Dir, targets...)
 	if err != nil {
-		fmt.Println("Error loading tasks:")
-		fmt.Println(err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "run: error loading tasks:\n%s\n", err)
+		return 1
 	}
 
-	if len(runInv.Skip) > 0 {
-		for _, id := range runInv.Skip {
+	if len(inv.Skip) > 0 {
+		for _, id := range inv.Skip {
 			if !allTasks.Has(id) {
-				fmt.Printf("Cannot skip %q: task not found.\n", id)
-				os.Exit(1)
+				writeUnknownTask(stderr, "cannot skip unknown task", id, allTasks.IDs())
+				return 1
 			}
 		}
 		skipSet := map[string]struct{}{}
-		for _, id := range runInv.Skip {
+		for _, id := range inv.Skip {
 			skipSet[id] = struct{}{}
 		}
 		var tasks []task.Task
@@ -256,17 +379,14 @@ func handleRun() {
 		allTasks = task.NewLibrary(tasks...)
 	}
 
-	taskID := runInv.Task
+	taskID := inv.Task
 	if !allTasks.Has(taskID) {
-		fmt.Printf("Task %q not found.\n", taskID)
-		fmt.Println("Run `run -list` for more information about the available tasks.")
-		os.Exit(1)
+		writeUnknownTask(stderr, "unknown task", taskID, allTasks.IDs())
+		return 1
 	}
 
-	stdoutIsTTY := term.IsTerminal(int(os.Stdout.Fd()))
-
 	useTUI := false
-	switch runInv.UI {
+	switch inv.UI {
 	case "tui":
 		useTUI = true
 	case "printer":
@@ -277,9 +397,6 @@ func handleRun() {
 				useTUI = true
 			}
 		}
-	default:
-		fmt.Println("Invalid value for flag -ui. Legal values are 'tui' and 'printer'.")
-		os.Exit(1)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(),
@@ -288,32 +405,33 @@ func handleRun() {
 
 	var runErr error
 	if useTUI {
-		runErr = tui.Start(ctx, os.Stdin, os.Stdout, runInv.Dir, allTasks, taskID)
+		runErr = tui.Start(ctx, stdin, stdout, inv.Dir, allTasks, taskID)
 	} else {
 		subtree := allTasks.Subtree(taskID)
-		prn := printer.New(subtree.LongestID(), os.Stdout, stdoutIsTTY)
-		r, err := runner.New(runner.RunTypeShort, runInv.Dir, allTasks, taskID, prn, runner.WithInteractive(stdoutIsTTY))
+		prn := printer.New(subtree.LongestID(), stdout, stdoutIsTTY)
+		r, err := runner.New(runner.RunTypeShort, inv.Dir, allTasks, taskID, prn, runner.WithInteractive(stdoutIsTTY))
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "run: %s\n", err)
+			return 1
 		}
 		runErr = r.Start(ctx)
 	}
 
 	if runErr != nil && errors.Is(runErr, context.Canceled) {
-		fmt.Printf("Canceled\n")
-		os.Exit(0)
+		fmt.Fprintln(stderr, "Canceled")
+		return 0
 	} else if runErr != nil {
-		fmt.Printf("Error: %s\n", runErr)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "run: %s\n", runErr)
+		return 1
 	}
+	return 0
 }
 
 // --- Help text helpers ---
 
-func tasklistText(tasks task.Library) string {
+func tasklistText(tasks task.Library, styles cliStyles) string {
 	b := &strings.Builder{}
-	fmt.Fprintln(b, headerStyle.Render("TASKS"))
+	fmt.Fprintln(b, styles.header("TASKS"))
 	for i, id := range tasks.IDs() {
 		if i != 0 {
 			b.WriteString("\n")
@@ -321,12 +439,12 @@ func tasklistText(tasks task.Library) string {
 		t := tasks.Get(id)
 		meta := t.Metadata()
 
-		fmt.Fprintf(b, "  %s\n", color.RenderHash(id))
-		fmt.Fprintf(b, "    Type: %s\n", italicStyle.Render(meta.Type))
+		fmt.Fprintf(b, "  %s\n", styles.taskID(id))
+		fmt.Fprintf(b, "    Type: %s\n", styles.italic(meta.Type))
 		if meta.Description != "" {
 			fmt.Fprintf(b, "    Description:\n")
 			desc := strings.TrimRight(dedent.String(meta.Description), "\n")
-			b.WriteString(indent.String(italicStyle.Render(desc), 6) + "\n")
+			b.WriteString(indent.String(styles.italic(desc), 6) + "\n")
 		}
 		if len(meta.Dependencies) != 0 {
 			fmt.Fprintf(b, "    Dependencies:\n")
@@ -350,20 +468,20 @@ func tasklistText(tasks task.Library) string {
 	return b.String()
 }
 
-func versionText() string {
-	return headerStyle.Render("VERSION") + "\n" + versionInline()
+func versionText(styles cliStyles) string {
+	return styles.header("VERSION") + "\n" + versionInline()
 }
 
-func creditsText() string {
+func creditsText(styles cliStyles) string {
 	b := &strings.Builder{}
-	fmt.Fprintln(b, headerStyle.Render("CREDITS"))
+	fmt.Fprintln(b, styles.header("CREDITS"))
 	fmt.Fprintln(b, indent.String(wordwrap.String(Credits, 78), 2))
 	return b.String()
 }
 
-func contributorsText() string {
+func contributorsText(styles cliStyles) string {
 	b := &strings.Builder{}
-	fmt.Fprintln(b, headerStyle.Render("CONTRIBUTORS"))
+	fmt.Fprintln(b, styles.header("CONTRIBUTORS"))
 	fmt.Fprintln(b, indent.String(wordwrap.String(Contributors, 78), 2))
 	return b.String()
 }
@@ -395,9 +513,9 @@ func licenseInline() string {
 
 var statement = "Run is free for noncommercial and small-business use, with a guarantee that fair, reasonable, and nondiscriminatory paid-license terms will be available for everyone else. Ask about paid licenses at a@monks.co."
 
-func licenseText() string {
+func licenseText(styles cliStyles) string {
 	b := &strings.Builder{}
-	fmt.Fprintln(b, headerStyle.Render("LICENSE"))
+	fmt.Fprintln(b, styles.header("LICENSE"))
 	b.WriteString("  © Andrew Monks <a@monks.co>\n")
 	b.WriteString("\n")
 	b.WriteString(indent.String(wordwrap.String(statement, 70), 2) + "\n")
