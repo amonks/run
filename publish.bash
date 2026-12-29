@@ -259,15 +259,24 @@ function package_name() {
 	echo "run_${os_name}_${arch_name}"
 }
 
-# create_release_notes produces markdown including a changelog (heuristic:
-# since the last git tag) and instructions for determining the right
-# binary for a given platform.
+# create_release_notes produces markdown including a changelog and
+# instructions for determining the right binary for a given platform.
+#
+# The changelog covers everything since the release Github calls latest (the
+# one install.bash downloads), not since the previous git tag: a tag whose
+# release failed has no notes of its own, so its changes belong in the next
+# release's.
 function create_release_notes() {
-	last_release="$(git describe --tags --abbrev=0 HEAD~)"
+	last_release="$(gh release view \
+		--repo="${GITHUB_REPOSITORY:-amonks/run}" \
+		--json=tagName \
+		--jq=.tagName)"
 	echo "## Changelog"
-	git log "$last_release..HEAD" --oneline --decorate=no | sort | awk '{ print "- " $0 }'
+	git log "$last_release..HEAD" --oneline --decorate=no | awk '{ print "- " $0 }'
 	echo ""
-	if git log "$last_release..HEAD" | grep -q BREAKING ; then
+	# Not grep -q, which exits at its first match: on a long log that kills
+	# git log mid-write, and pipefail then reads the match as a failure.
+	if git log "$last_release..HEAD" | grep BREAKING > /dev/null ; then
 		echo "## Breaking Changes"
 		git log "$last_release..HEAD" | \
 			grep BREAKING | \
@@ -285,9 +294,12 @@ function create_release_notes() {
 # release artifacts.
 function create_release() {
 	log "-- Uploading release to Github"
-	create_release_notes | gh release create \
+	# Written out first, so that failing to produce the notes stops the script
+	# before there is a release.
+	create_release_notes > "${bdir}/notes.md"
+	gh release create \
 		--repo="${GITHUB_REPOSITORY:-amonks/run}" \
-		--notes-file=- \
+		--notes-file="${bdir}/notes.md" \
 		"$version_name" \
 		dist/*
 }

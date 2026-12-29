@@ -11,17 +11,21 @@ permissions:
 
 jobs:
   publish:
-    runs-on: macos-14
+    # Not a pinned version: GitHub retires each macOS image after a few years,
+    # and a job naming a retired one is cancelled before its first step.
+    # publish.bash needs only codesign, notarytool and lipo, which every image
+    # has.
+    runs-on: macos-latest
     steps:
       - name: "Checkout"
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: "Set up go"
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v7
         with:
-          go-version: stable
+          go-version-file: go.mod
 
       - name: "Publish"
         run: ./publish.bash
